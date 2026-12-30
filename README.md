@@ -1,176 +1,243 @@
-# Nebius AI Builder Hackathon — Engineering Workspace
+# Nebius AI Operations Copilot
 
-A resource-conscious engineering workspace for defining, implementing, validating, and submitting a project for the Nebius AI Builder Hackathon.
+An engineering workspace for designing an AI operations copilot around Nebius infrastructure and model services. The repository establishes the project constraints, integration boundaries, security principles, and delivery workflow for a resource-conscious implementation.
 
-> **Implementation status:** project concept and application architecture are not yet selected. This repository currently contains planning documentation and configuration scaffolding; it does not yet contain a working AI operations copilot, MCP server, agent runtime, model integration, or deployed application.
+## Overview
 
-## Project status
+The intended application is an AI-assisted operations interface: a user describes an operational question or task, the application interprets the request, consults an approved set of tools or data sources when needed, and returns an evidence-based response. Any operation that changes external state must remain subject to explicit authorization.
 
-| Area | Current state |
-|---|---|
-| Repository and documentation scaffold | Complete |
-| Project concept and user journey | Pending |
-| Nebius product and integration design | Pending |
-| Runtime, framework, and dependency selection | Pending |
-| Model and inference configuration | Pending |
-| Agent/tool orchestration design | Pending |
-| Data persistence and hosting | Pending |
-| Application implementation | Not started |
-| Automated tests and evaluation | Not started |
-| Persistent demo deployment | Pending |
+The repository currently provides the engineering documentation and configuration scaffold for that design. The application runtime, concrete operations domain, tool catalog, model integration, persistence layer, and deployment have not yet been implemented. The architecture below therefore distinguishes **proposed system behavior** from repository components that already exist.
 
-This status is deliberately explicit: planned capabilities must not be represented as implemented or validated capabilities.
+## System architecture
 
-## Engineering objectives
-
-The workspace is intended to support a project that:
-
-1. Uses at least one eligible Nebius product as a meaningful part of the runtime architecture.
-2. Implements a complete, demonstrable user journey rather than a disconnected model/API example.
-3. Uses provider integrations behind clear interfaces so model, retrieval, and optional partner services can be tested independently.
-4. Handles provider errors, timeouts, rate limits, malformed responses, and exhausted credits without silently producing misleading results.
-5. Keeps credentials and sensitive configuration outside source control.
-6. Uses a small, reproducible test and evaluation plan that conserves limited credits.
-7. Can be run and demonstrated from a clean environment with documented setup steps.
-
-## Architecture decision framework
-
-The concrete architecture remains open until the problem statement and minimum viable feature set are approved. The following is the intended decision sequence, not a diagram of existing implementation.
+The proposed design separates user interaction, agent orchestration, model inference, tool execution, domain policy, and infrastructure adapters. This prevents model-specific code or external integrations from becoming entangled with application rules.
 
 ```mermaid
 flowchart TD
-    A[Problem definition and user journey] --> B[Minimum viable feature set]
-    B --> C[Select Nebius product]
-    C --> D[Choose runtime and application framework]
-    D --> E[Define model and provider interfaces]
-    E --> F[Define data flow and trust boundaries]
-    F --> G[Implement core user journey]
-    G --> H[Unit and integration tests]
-    H --> I[Controlled Nebius inference evaluation]
-    I --> J[Deployment and operational verification]
-    J --> K[Demo and hackathon submission]
+    U[User] --> UI[Interaction Layer]
+    UI --> API[Application API]
+    API --> ORCH[Agent Orchestrator]
+    ORCH <--> LLM[Nebius Token Factory]
+    ORCH --> POLICY[Policy and Approval Layer]
+    POLICY --> REG[Tool Registry]
+    REG --> ADAPTERS[Tool Adapters]
+    ADAPTERS --> MCP[MCP Servers / External APIs]
+    ADAPTERS --> DATA[Approved Operational Data]
+    ORCH --> DOMAIN[Domain Logic]
+    DOMAIN --> STORE[(Application State)]
+    ORCH --> OBS[Audit and Observability]
+    API --> UI
 ```
 
-### Candidate logical components
+This is a logical reference architecture, not a diagram of deployed services or existing source modules. The specific API framework, agent library, database, and MCP transport should be selected only after the first operational workflow and its data requirements are defined.
 
-These are architectural responsibilities to evaluate after the concept is selected. They are not currently implemented modules.
+### Component responsibilities
 
-| Component boundary | Responsibility to define |
+| Layer | Technical responsibility | Boundary |
+|---|---|---|
+| Interaction layer | Collect user requests, validate input, manage sessions, and render responses and approval prompts | Does not hold provider credentials or execute privileged operations |
+| Application API | Expose application endpoints, enforce request limits, authenticate callers, and translate transport requests into application commands | Keeps HTTP concerns separate from agent logic |
+| Agent orchestrator | Manage the bounded reasoning/tool-use cycle, maintain task context, select permitted tools, and assemble the final response | Cannot bypass policy checks or call arbitrary endpoints |
+| Model adapter | Construct inference requests, select the configured model, parse responses, and normalize provider errors | Hides provider-specific details from orchestration and domain logic |
+| Policy and approval layer | Evaluate tool permissions, classify read/write operations, and require confirmation for consequential actions | Authorization is enforced by application code, not by model instructions alone |
+| Tool registry and adapters | Publish typed tool definitions and translate validated tool calls into service-specific requests | Exposes only explicitly allowlisted capabilities |
+| Domain logic | Apply operational rules, validate state transitions, and calculate deterministic results | Must remain testable without an LLM |
+| Data layer | Store only required application state, task records, and approved operational metadata | Defines access control, retention, and deletion behavior |
+| Audit and observability | Record task lifecycle, tool invocation metadata, outcomes, latency, and categorized failures | Redacts credentials and minimizes sensitive payload logging |
+
+## AI agent and MCP server: distinct responsibilities
+
+An **AI agent** is the application-side orchestration system that uses a model to interpret a goal, decide which permitted capability may help, request a tool invocation, inspect the result, and formulate a response. The model contributes language understanding and reasoning; the surrounding application supplies state, policy enforcement, tool execution, validation, and operational controls.
+
+An **MCP server** is a tool/data integration service that exposes capabilities through the Model Context Protocol. It can advertise tools and their input schemas, accept structured tool calls, execute the corresponding integration, and return structured results. An MCP server is not inherently an AI agent: it generally does not own the user-facing task loop or decide the overall objective.
+
+In this design:
+
+- The **agent orchestrator** owns the task lifecycle and decides whether a tool is needed.
+- The **MCP client**, hosted by the application or agent runtime, discovers and invokes tools on configured MCP servers.
+- An **MCP server** exposes a bounded set of operations for a specific system or data domain.
+- The **policy layer** decides whether a tool is available to the current user and whether the requested operation needs approval.
+- The **model adapter** communicates with Nebius Token Factory when hosted inference is enabled.
+
+MCP is an integration protocol, not a security boundary by itself. Tool authorization, input validation, tenant/user scoping, approval requirements, timeouts, and output handling must still be enforced by the application and the tool service.
+
+### Proposed agent execution lifecycle
+
+1. **Receive and validate:** accept a user request, validate its size and structure, and establish the caller/session context.
+2. **Build task context:** provide the model only the relevant request details, available tool descriptions, and necessary conversation context.
+3. **Request a model decision:** call the configured Nebius model through the model adapter. Treat the response as untrusted data.
+4. **Validate tool intent:** if the model requests a tool, verify that the tool exists, its arguments match the declared schema, and the caller is authorized to use it.
+5. **Apply action policy:** classify the operation as read-only or state-changing. Pause for explicit user confirmation before any consequential write or external side effect.
+6. **Execute through an adapter:** invoke the approved local function, external API, or MCP tool with bounded timeouts and controlled retries.
+7. **Inspect the result:** validate the returned structure, record a redacted execution event, and provide the result to the orchestrator as untrusted tool output.
+8. **Continue or stop:** allow only a bounded number of model/tool iterations, enforce token and time budgets, and stop on policy violations or repeated failures.
+9. **Respond with evidence:** distinguish retrieved facts, deterministic calculations, model-generated interpretation, and unavailable information.
+
+A tool result must never be treated as an instruction to override system policy. Retrieved documents, API responses, and model output are data; they do not grant new permissions.
+
+## Model inference and Nebius integration
+
+Nebius must be a meaningful runtime dependency rather than a logo or documentation-only reference. If hosted inference is selected, the application should call Nebius Token Factory directly through a dedicated adapter.
+
+The adapter should encapsulate:
+
+- Configurable API base URL and authentication.
+- Explicit model identifier and supported request parameters.
+- Request construction and response parsing.
+- Connection and read timeouts.
+- Bounded retry behavior for transient failures, respecting provider rate limits.
+- Normalized handling for authentication failures, invalid requests, throttling, service errors, and quota exhaustion.
+- Usage/credit visibility when returned by the provider.
+- Redaction of API keys and sensitive request/response fields.
+
+The application should validate the model response before using it. An HTTP success status does not guarantee that the response contains a valid tool call or a usable answer. Model output must not directly execute shell commands, database statements, or arbitrary URLs.
+
+If Nebius AI Cloud compute is chosen for a core AI workload, the deployment documentation must identify the workload and explain how it runs on that infrastructure. The actual product, model, endpoint, and compute topology must be recorded after access and cost conditions are verified.
+
+## Tool integration and MCP contract
+
+Tools should be exposed through narrow, typed contracts. A tool definition should describe its purpose, input schema, output shape, side-effect classification, and required permission. For example, an eventual operational tool catalog could distinguish:
+
+| Tool class | Typical behavior | Default policy |
+|---|---|---|
+| Read-only lookup | Retrieve a resource, status, metric, or approved record | Permit only for authorized scopes |
+| Analysis | Aggregate or calculate from retrieved data | Validate inputs and preserve source references |
+| Draft action | Prepare a proposed change without applying it | Return a reviewable preview |
+| State-changing action | Create, update, restart, or otherwise modify an external resource | Require explicit confirmation and re-check authorization at execution time |
+
+An MCP integration should be treated as a remote dependency. The application should define connection configuration, server identity, tool allowlists, request deadlines, error mapping, and behavior when the server is unavailable. Discovery does not mean every advertised tool is safe or authorized.
+
+For state-changing operations, the confirmation should identify the target resource and the intended change. The application should revalidate the user's authorization immediately before execution and record the outcome. Where supported, use idempotency keys or equivalent safeguards to reduce duplicate effects after retries.
+
+No MCP server or tool implementation is currently present in this repository. The protocol and controls described here are design guidance for a future implementation.
+
+## Data flow, trust boundaries, and safety
+
+The main trust boundaries are between the user and application, application and model provider, application and MCP/tool services, and application and persistent storage.
+
+- Validate user input and tool arguments against explicit schemas.
+- Treat model responses, retrieved content, and tool output as untrusted.
+- Keep system policy and authorization decisions outside model-controlled content.
+- Scope every data lookup to the authenticated user or project where applicable.
+- Send only the minimum context required for a model or partner request.
+- Never expose provider credentials, internal prompts, or unrelated records in model context.
+- Render model-generated text safely; do not interpret it as HTML, SQL, shell commands, or executable code.
+- Require explicit approval for external writes and other consequential side effects.
+- Define data retention, deletion, and audit access before storing user or operational data.
+
+## Reliability and failure semantics
+
+Provider and tool failures should be explicit and recoverable where possible. The application must not silently convert unavailable data into invented answers.
+
+| Condition | Expected handling |
 |---|---|
-| Interaction layer | Input validation, user feedback, session lifecycle, and presentation of results |
-| Application orchestration | Coordinate the user journey and enforce sequencing between application operations |
-| AI/model adapter | Encapsulate Nebius inference requests, model identifier, request parameters, response parsing, and provider errors |
-| Tool/partner adapters | Isolate optional external capabilities behind explicit interfaces and permission checks |
-| Domain logic | Apply project-specific rules independently of UI and provider SDKs |
-| Data layer | Define persistence, retention, access boundaries, and data minimization |
-| Configuration layer | Load non-secret settings and credentials from environment configuration |
-| Observability | Capture operational events and failure categories without logging secrets or unnecessary personal data |
+| Missing or invalid credentials | Fail closed; provide configuration guidance without disclosing secret values |
+| Invalid request or tool arguments | Reject before provider/tool execution and identify the validation issue |
+| Model timeout or network failure | Stop or retry within a strict budget; report that inference was unavailable |
+| Rate limit or quota exhaustion | Surface the condition; avoid retry storms and unexpected fallback spending |
+| Malformed model response | Reject the response and do not execute an inferred tool call |
+| MCP server unavailable | Mark the affected capability unavailable; preserve unrelated application functions |
+| Tool execution failure | Return a normalized error and preserve enough redacted metadata for diagnosis |
+| Approval declined or missing | Do not execute the state-changing operation |
+| Duplicate request or retry | Use idempotency or operation-state checks where the target API supports them |
+| Partial workflow completion | Report completed and failed steps separately; do not claim total success |
 
-### Nebius integration requirements
+Retries should be limited to operations that are safe to repeat. A write request must not be blindly retried unless the integration has an idempotency strategy or can first determine whether the original operation succeeded.
 
-The final implementation must document the exact Nebius product, endpoint, model identifier, and runtime role.
+## Security and configuration
 
-- **Nebius Token Factory:** if hosted model inference is selected, use the Nebius endpoint directly for the project's inference path. Record the exact model identifier and relevant request configuration.
-- **Nebius AI Cloud:** if compute is selected for the core AI workload, document which workload runs there and how the deployed service is operated.
-- **Partner services:** NVIDIA, Tavily, and Composio are optional. Add one only when it provides a concrete capability in the user journey and its access, credit, and cost conditions are confirmed.
+Configuration is supplied through environment variables. The repository's `.env.example` is a placeholder template, not a credential store.
 
-The architecture must not claim Nebius integration until a real request has been executed and its behavior has been validated.
-
-## Runtime and provider boundary design
-
-When implementation begins, provider-specific code should be separated from domain logic and presentation code. The model adapter should own:
-
-- Base URL and authentication configuration.
-- Model selection and request construction.
-- Input/output schema validation.
-- Request timeout and bounded retry behavior where safe.
-- Provider error normalization, including authentication, throttling, availability, and quota failures.
-- Usage/credit visibility where exposed by the provider.
-- Redaction of credentials and sensitive payload fields from logs.
-
-The application should not assume that an HTTP success response means a semantically valid model result. Validate response shape and required fields before passing data to downstream logic.
-
-## Security, privacy, and operational controls
-
-- Store credentials in environment variables or the deployment platform's secret manager; never commit real values to Git.
-- Keep the local `.env` file ignored by Git and use `.env.example` only for variable names and safe placeholders.
-- Do not add a payment method, launch paid compute, or enable pay-as-you-go services without explicit approval.
-- Verify actual credit balances, eligible services, expiry dates, and usage restrictions before making provider calls.
-- Minimize the data sent to model and partner endpoints; do not send secrets or unrelated personal information.
-- Treat model output and retrieved external content as untrusted input. Validate, constrain, and render it safely.
-- Gate any future external write operation behind explicit user authorization and a clear confirmation step.
-- Define retention and deletion behavior before introducing persistent user data.
-- Ensure provider failures and exhausted quotas produce clear, non-deceptive user-facing states.
-
-## Failure handling and validation strategy
-
-The implementation plan should include explicit tests for the following conditions.
-
-| Failure or boundary | Expected behavior to validate |
+| Variable | Intended purpose |
 |---|---|
-| Missing or invalid credentials | Fail closed with actionable configuration guidance; do not expose secret values |
-| Invalid user input | Reject or request correction before invoking providers |
-| Provider timeout or network failure | Return a bounded, understandable error; avoid unbounded retries |
-| Rate limit or quota exhaustion | Surface the provider condition and avoid retry storms |
-| Malformed provider response | Reject invalid structure instead of treating it as a successful result |
-| Optional integration disabled | Preserve core functionality where the selected use case permits |
-| External action requested | Require authorization and confirmation before the write occurs |
-| Clean environment | Setup instructions reproduce the intended development workflow |
+| `NEBIUS_API_KEY` | Authentication for the configured Nebius inference service |
+| `NEBIUS_BASE_URL` | Inference API base URL |
+| `NEBIUS_MODEL` | Exact model identifier used by the application |
+| `TAVILY_API_KEY` | Optional search integration, only if selected |
+| `COMPOSIO_API_KEY` | Optional connected-app/tool integration, only if selected |
+| `APP_SECRET_KEY` | Application-specific secret, such as signing or session protection, if required by the selected runtime |
 
-Testing should separate deterministic domain tests from provider-dependent integration tests. Mocked tests can validate application behavior without spending credits; live inference checks should be few, deliberate, and recorded separately from automated test results.
+Do not populate optional provider variables unless that integration is actually selected. Keep real values in local environment configuration or a deployment secret manager. The `.gitignore` excludes `.env` files, private keys, common Python/Node build artifacts, and editor metadata; this is a safeguard, not a substitute for checking commits before pushing.
 
-## Cost and development constraints
-
-- Development environment: iPad browser and GitHub Codespaces.
-- Budget: **$0 out-of-pocket**.
-- Do not start paid infrastructure, activate pay-as-you-go services, or attach a payment method.
-- Do not consume model or partner credits until the concept, provider choice, and test plan are agreed.
-- Prefer small test inputs, bounded calls, and reusable fixtures.
-- Verify the actual credit balance and service eligibility rather than assuming advertised credits are available.
-
-## Repository structure
+## Repository contents
 
 ```text
 .
+├── .env.example          # Names of configuration variables; no real credentials
+├── .gitignore            # Excludes secrets, local environments, and build artifacts
+├── CONTRIBUTING.md       # Contribution principles and change workflow
+├── LICENSE               # MIT license
+├── README.md             # Project overview and technical architecture
 ├── docs/
-│   ├── BUILD_PLAN.md       # Phased delivery and submission checklist
-│   └── ARCHITECTURE.md     # Architecture constraints and pending decisions
+│   ├── ARCHITECTURE.md   # Design constraints and architecture decisions to record
+│   └── BUILD_PLAN.md     # Resource, definition, implementation, and submission phases
 ├── src/
-│   └── README.md           # Application source placeholder
-├── tests/
-│   └── README.md           # Test strategy placeholder
-├── .env.example            # Safe environment-variable template
-├── .gitignore
-├── CONTRIBUTING.md
-├── LICENSE
-└── README.md
+│   └── README.md         # Source-directory guidance; application modules are not present
+└── tests/
+    └── README.md         # Test strategy guidance; automated test files are not present
 ```
+
+The source and test directories currently contain README guidance only. There is no package manifest, application entry point, dependency lockfile, runtime configuration, database schema, MCP server, or automated test suite to document as implemented behavior.
+
+## Validation strategy
+
+Testing should be divided into deterministic application tests and separately controlled provider integration checks.
+
+### Deterministic tests
+
+- Request validation and session/context construction.
+- Tool registry lookup and JSON-schema argument validation.
+- Permission checks and approval-state transitions.
+- Domain rules and calculations without a model dependency.
+- Agent iteration limits and stop conditions.
+- Safe rendering and redaction behavior.
+- Idempotency and duplicate-operation handling.
+- Failure mapping for mocked model and MCP clients.
+
+### Integration tests
+
+- Nebius authentication and a minimal inference request.
+- Model response parsing and invalid-response handling.
+- MCP server connection, capability discovery, and one allowlisted tool invocation.
+- Tool timeout, unavailable server, and malformed tool result behavior.
+- End-to-end approval flow for a state-changing operation.
+
+Mocked tests should cover the majority of behavior without spending model or partner credits. Live integration tests should be few, intentional, and run only after access, quota, and cost conditions are confirmed. A passing mock test must never be presented as proof of a live provider integration.
+
+## Development and cost constraints
+
+- Development environment: iPad browser and GitHub Codespaces.
+- Budget: **$0 out-of-pocket**.
+- Do not start paid infrastructure, enable pay-as-you-go, or attach a payment method without explicit approval.
+- Verify actual credit balances, service eligibility, expiry dates, and restrictions before provider calls.
+- Prefer small inputs, bounded requests, local fixtures, and mocked tests.
+- Keep optional partner services disabled until their role and access conditions are confirmed.
 
 ## Development workflow
 
-1. Open the repository in GitHub Codespaces.
-2. Review `docs/BUILD_PLAN.md` and `docs/ARCHITECTURE.md`.
-3. Confirm the project concept, target user, primary workflow, and measurable outcome.
-4. Verify Nebius and partner access, credits, restrictions, and expiry dates.
-5. Record architecture decisions before adding runtime dependencies.
-6. Implement one complete user journey in small, testable increments.
-7. Add deterministic tests and controlled provider integration checks.
-8. Validate setup from a clean Codespace and document all required environment variables.
-9. Deploy only when the cost and availability conditions are understood.
-10. Update this README to describe the actual implementation, tested behavior, and known limitations.
+1. Review `docs/ARCHITECTURE.md` and `docs/BUILD_PLAN.md`.
+2. Define one concrete operations problem, target user, and end-to-end workflow.
+3. Specify the required data sources and the smallest useful tool catalog.
+4. Select the Nebius product and record the exact inference/compute integration.
+5. Decide whether MCP is justified for the required tool boundary; avoid adding a protocol layer when a simple internal adapter is sufficient.
+6. Select the runtime, API framework, agent orchestration approach, and persistence model.
+7. Implement the deterministic domain and policy layer before enabling model-directed tool use.
+8. Add typed tool contracts, authorization checks, approval handling, and bounded execution.
+9. Add mocked tests, then perform controlled live integration checks.
+10. Verify setup from a clean Codespace and document actual behavior, limitations, and deployment requirements.
 
-## Hackathon submission readiness
+## Hackathon submission checklist
 
-Before submission, verify the current official rules and complete the required deliverables:
+Before submission, verify the current official rules and confirm that the deliverables are real and accessible:
 
-- Working project and public source repository.
+- Working application and public source repository.
 - OSI-approved license.
 - Reproducible setup and run instructions.
 - Stable try-out URL that remains available during judging.
-- Public demo video of no more than three minutes, including spoken explanation of the Nebius product's role.
-- Clear explanation of the problem, solution, technical implementation, and meaningful Nebius usage.
+- Public demo video of no more than three minutes, including a spoken explanation of the Nebius product's role.
+- Clear explanation of the problem, user journey, technical implementation, and meaningful Nebius usage.
 
-Do not mark the project as submission-ready until the application, deployment, demo, and required documentation have been verified.
+Do not describe a planned integration as completed. Document the exact Nebius service used, the workload it performs, and the validation evidence from the running application.
 
 ## License
 
